@@ -1,0 +1,15 @@
+[project]
+name = "practica-precios"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["flet==1.1.4"]
+
+[dependency-groups]
+dev = ["flet-cli==1.1.4"]
+
+[tool.flet]
+org = "ar.practica"
+product = "Practica Precios"
+
+[tool.flet.app]
+path = "src"
