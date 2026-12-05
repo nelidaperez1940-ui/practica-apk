@@ -1,0 +1,30 @@
+name: Compilar APK
+
+on:
+  workflow_dispatch:
+
+env:
+  UV_PYTHON: "3.14"
+  PYTHONUTF8: 1
+  FLET_CLI_LOG_FORMAT: github
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Bajar el proyecto
+        uses: actions/checkout@v6
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Compilar
+        run: uv run flet build apk --yes --verbose
+
+      - name: Guardar el APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: build/apk
+          if-no-files-found: error
+          retention-days: 3
