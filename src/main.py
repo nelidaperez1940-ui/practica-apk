@@ -36,7 +36,7 @@ def main(page: ft.Page):
         filas = consultar("SELECT producto, centavos FROM precio ORDER BY id DESC")
         lista.controls = [ft.Text(f"{p}: $ {c // 100},{c % 100:02d}") for p, c in filas]
 
-    def guardar(e):
+    async def guardar(e):
         nombre = (producto.value or "").strip()
         texto = (precio.value or "").strip()
         # Solo números, con hasta dos decimales y sin separador de miles
@@ -50,6 +50,15 @@ def main(page: ft.Page):
         precio.value = ""
         aviso.value = "Guardado"
         mostrar()
+        # El cursor vuelve arriba, listo para el próximo producto
+        await producto.focus()
+
+    async def ir_a_precio(e):
+        await precio.focus()
+
+    # La tecla Enter del teclado pasa al precio y, desde el precio, guarda
+    producto.on_submit = ir_a_precio
+    precio.on_submit = guardar
 
     mostrar()
     page.add(
