@@ -17,7 +17,9 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-VERSION_ESQUEMA = 2
+import rubros
+
+VERSION_ESQUEMA = 3
 
 # unidad que se muestra -> (unidad base, cuántas unidades base son)
 UNIDADES = {"g": ("g", 1), "kg": ("g", 1000), "ml": ("ml", 1), "l": ("ml", 1000)}
@@ -139,7 +141,27 @@ ESQUEMA_V2 = (
     "CREATE INDEX linea_por_importacion ON linea (importacion_id, orden)",
 )
 
-ESQUEMAS = (ESQUEMA_V1, ESQUEMA_V2)
+# 0.2.1: rubros (las teclas de VERITAS). El del producto es su columna "categoria" (la letra);
+# el de cada renglón es el que propone la IA o elige la persona, y se pasa al producto al guardar.
+_HEX6 = "#" + "[0-9A-Fa-f]" * 6
+
+ESQUEMA_V3 = (
+    f"""CREATE TABLE rubro (
+  letra TEXT PRIMARY KEY CHECK (length(letra) = 1 AND letra GLOB '[A-Z]'),
+  nombre TEXT NOT NULL CHECK (nombre != ''),
+  color TEXT NOT NULL CHECK (length(color) = 7 AND color GLOB '{_HEX6}'),
+  incluye TEXT NOT NULL DEFAULT '',
+  no_va TEXT NOT NULL DEFAULT '',
+  criterio TEXT NOT NULL DEFAULT '',
+  para_ia TEXT NOT NULL DEFAULT '',
+  orden INTEGER NOT NULL,
+  {_COMUNES}
+)""",
+    *rubros.sql_inicial(),
+    "ALTER TABLE linea ADD COLUMN rubro TEXT NOT NULL DEFAULT ''",
+)
+
+ESQUEMAS = (ESQUEMA_V1, ESQUEMA_V2, ESQUEMA_V3)
 
 
 class ErrorDatos(Exception):
@@ -389,22 +411,47 @@ class Base:
     def producto(self, id_: str) -> dict | None:
         return self._fila("SELECT * FROM producto WHERE id = ?", (id_,))
 
-    def buscar_productos(self, texto: str = "", limite: int = 30) -> list[dict]:
+    def buscar_productos(self, texto: str = "", limite: int = 30,
+                         rubro: str | None = None) -> list[dict]:
+        """rubro: None = todos, "" = los que no tienen rubro, o una letra."""
         buscado = normalizar(texto)
         palabras = buscado.split()
+        filtro, datos_filtro = ("", [])
+        if rubro is not None:
+            filtro, datos_filtro = " AND p.categoria = ?", [rubro]
         if not palabras:  # sin texto: los que se tocaron hace menos
             return self._filas(
-                """SELECT p.* FROM producto p
+                f"""SELECT p.* FROM producto p
                    LEFT JOIN presentacion s ON s.producto_id = p.id
                    LEFT JOIN precio x ON x.presentacion_id = s.id AND x.anulado_en IS NULL
-                   WHERE p.activo = 1 GROUP BY p.id
-                   ORDER BY MAX(COALESCE(x.creado_en, p.creado_en)) DESC LIMIT ?""", (limite,))
+                   WHERE p.activo = 1{filtro} GROUP BY p.id
+                   ORDER BY MAX(COALESCE(x.creado_en, p.creado_en)) DESC LIMIT ?""",
+                [*datos_filtro, limite])
         # instr y no LIKE: así un "%" o un "_" escritos se buscan tal cual
-        condiciones = " AND ".join("instr(busqueda, ?) > 0" for _ in palabras)
+        condiciones = " AND ".join("instr(p.busqueda, ?) > 0" for _ in palabras)
         return self._filas(
-            f"""SELECT * FROM producto WHERE activo = 1 AND {condiciones}
-                ORDER BY instr(busqueda, ?) != 1, busqueda LIMIT ?""",
-            [*palabras, buscado, limite])
+            f"""SELECT p.* FROM producto p WHERE p.activo = 1{filtro} AND {condiciones}
+                ORDER BY instr(p.busqueda, ?) != 1, p.busqueda LIMIT ?""",
+            [*datos_filtro, *palabras, buscado, limite])
+
+    def rubros(self) -> list[dict]:
+        """Los rubros, en el orden de las teclas de VERITAS."""
+        return self._filas("SELECT * FROM rubro ORDER BY orden, letra")
+
+    def letras(self) -> list[str]:
+        return [r["letra"] for r in self.rubros()]
+
+    def contar_por_rubro(self) -> dict:
+        """{letra: cantidad, "": sin rubro} de los productos que se ven."""
+        letras = self.letras()
+        cuenta = {f["categoria"]: f["n"] for f in self._filas(
+            "SELECT categoria, COUNT(*) AS n FROM producto WHERE activo = 1 GROUP BY categoria")}
+        return {**{letra: cuenta.get(letra, 0) for letra in letras},
+                "": sum(n for c, n in cuenta.items() if c not in letras)}
+
+    def sin_rubro(self) -> list[dict]:
+        """Los productos para clasificar, el más reciente primero."""
+        return self.buscar_productos("", 100000, rubro="")
 
     def producto_con_nombre(self, nombre: str) -> dict | None:
         """El producto visible que se llama exactamente así (sin contar acentos ni mayúsculas)."""
@@ -434,6 +481,9 @@ class Base:
             raise ValueError("campos no permitidos")
         cambios = {c: limpiar(v) if isinstance(v, str) else v for c, v in cambios.items()}
         with self._con() as con:
+            if cambios.get("categoria", "") and not con.execute(
+                    "SELECT 1 FROM rubro WHERE letra = ?", (cambios["categoria"],)).fetchone():
+                raise ErrorDatos("Ese rubro no existe.")
             actual = con.execute("SELECT * FROM producto WHERE id = ?", (id_,)).fetchone()
             if not actual:
                 raise ErrorDatos("Ese producto ya no está.")
