@@ -51,7 +51,7 @@ class Recibos:
                WHERE l.importacion_id = ? AND x.anulado_en IS NULL""", (id_,))["n"] > 0
 
     _LINEAS = """
-        SELECT l.*, p.nombre AS producto, p.activo AS p_activo,
+        SELECT l.*, p.nombre AS producto, p.activo AS p_activo, p.categoria AS p_categoria,
                s.unidades AS s_unidades, s.contenido AS s_contenido, s.unidad AS s_unidad,
                x.anulado_en AS anulado
         FROM linea l
@@ -178,6 +178,7 @@ class Recibos:
     def crear(self, texto: str, lectura: dict) -> str:
         base = self.base
         clave = d.normalizar(lectura["proveedor"])
+        letras = set(base.letras())
         with base._con() as con:
             proveedor = None
             if clave:
@@ -194,10 +195,11 @@ class Recibos:
                 "avisos": json.dumps(lectura["avisos"])})
             for orden, r in enumerate(lectura["renglones"]):
                 campos = ("descripcion", "codigo", "unidades", "contenido", "unidad", "cantidad",
-                          "centavos", "alternativo")
+                          "centavos", "alternativo", "rubro")
                 base._insertar(con, "linea", {"importacion_id": id_, "orden": orden,
                                               **{c: r[c] for c in campos},
-                                              "avisos": json.dumps(r["avisos"])})
+                                              "avisos": json.dumps(r["avisos"])}
+                               | {"rubro": r["rubro"] if r["rubro"] in letras else ""})
         self._vincular(id_, auto_lista=True)
         return id_
 
@@ -232,16 +234,20 @@ class Recibos:
             self._vincular(id_)
 
     def cambiar_linea(self, id_: str, **cambios) -> None:
-        if not cambios or set(cambios) - {"producto_id", "presentacion_id", "centavos", "estado"}:
+        if not cambios or set(cambios) - {"producto_id", "presentacion_id", "centavos", "estado",
+                                          "rubro"}:
             raise ValueError("campos no permitidos")
         linea = self.linea(id_)
         self._abierta(linea["importacion_id"])
         if linea["estado"] == "guardada":
             raise d.ErrorDatos("Ese renglón ya se guardó. Se anula desde la ficha del producto.")
+        if cambios.get("rubro") and cambios["rubro"] not in self.base.letras():
+            raise d.ErrorDatos("Ese rubro no existe.")
+        solo_rubro = set(cambios) == {"rubro"}  # el rubro no cambia precios: no pide otro visto bueno
         if "producto_id" in cambios or "presentacion_id" in cambios:
             cambios["asignado"] = "persona"
-        # cualquier cambio obliga a volver a dar el visto bueno
-        cambios.setdefault("estado", "pendiente")
+        # cualquier cambio de producto o precio obliga a volver a dar el visto bueno
+        cambios.setdefault("estado", linea["estado"] if solo_rubro else "pendiente")
         nueva = {**linea, **cambios}
         if cambios["estado"] == "lista":
             presentacion = nueva["presentacion_id"] and self.base.presentacion(nueva["presentacion_id"])
@@ -281,6 +287,11 @@ class Recibos:
                     l["centavos"], imp["tipo"], impuestos=imp["impuestos"], origen="json")
                 base._cambiar(con, "linea", l["id"], {"estado": "guardada", "precio_id": precio})
                 con.execute("UPDATE producto SET activo = 1 WHERE id = ?", (l["producto_id"],))
+                if l["rubro"]:  # solo completa: un rubro que el producto ya tiene no se pisa
+                    con.execute(
+                        "UPDATE producto SET categoria = ?, modificado_en = ?, version = version + 1 "
+                        "WHERE id = ? AND categoria = '' AND EXISTS (SELECT 1 FROM rubro WHERE letra = ?)",
+                        (l["rubro"], d._ahora(), l["producto_id"], l["rubro"]))
                 if len(destinos[_clave(l)]) > 1:
                     self._olvidar(con, imp["proveedor_id"], l)
                 elif l["descripcion"] != "(sin descripción)":
