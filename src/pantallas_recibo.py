@@ -6,6 +6,7 @@ import flet as ft
 
 import datos as d
 import importar
+import pantallas_datos
 
 ESTIRAR = ft.CrossAxisAlignment.STRETCH
 ESTADOS = {"pendiente": "para revisar", "confirmada": "guardado", "rechazada": "anulado"}
@@ -39,7 +40,7 @@ def entrada(app):
     copiado = app.txt("", 17, True, color=ft.Colors.PRIMARY)
 
     async def copiar():
-        await ft.Clipboard().set(importar.PEDIDO)
+        await ft.Clipboard().set(importar.pedido(app.base.rubros()))
         copiado.value = "Copiado. Pegalo en la IA con la foto."
 
     async def pegar():
@@ -109,13 +110,13 @@ def anteriores(app):
 
     def pintar():
         filas = []
-        for r in app.recibos.todos():
+        for orden, r in enumerate(app.recibos.todos()):
             quien = r["proveedor"] or r["proveedor_texto"] or "Sin proveedor"
             detalle = f"{r['renglones']} renglones · {ESTADOS[r['estado']]}"
             if r["estado"] == "pendiente" and r["guardados"]:
                 detalle += f" · faltan {r['faltan']}"
             filas.append(app.fila(f"{quien} · {fecha_larga(r['fecha']) or 'sin fecha'}", [detalle],
-                                  lambda r=r: revisar(app, r["id"])))
+                                  lambda r=r: revisar(app, r["id"]), tono=orden))
         lista.controls = filas or [app.apagado("Todavía no importaste ningún recibo.", 18)]
         app.page.update()
 
@@ -125,7 +126,7 @@ def anteriores(app):
 
 # ------------------------------------------------------------------ revisar el recibo
 
-def renglon_recibo(app, linea) -> ft.Container:
+def renglon_recibo(app, linea, orden=0) -> ft.Container:
     detalles = []
     if linea["presentacion_id"]:
         como = d.describir(linea["s_unidades"], linea["s_contenido"], linea["s_unidad"])
@@ -142,12 +143,16 @@ def renglon_recibo(app, linea) -> ft.Container:
     else:
         marca = {"lista": "Listo", "guardada": "Guardado", "descartada": "Descartado",
                  "anulada": "Precio anulado"}[estado]
-    fila = app.fila(linea["descripcion"], detalles, lambda: revisar_renglon(app, linea["id"]))
     icono = {"pendiente": ft.Icons.ERROR_OUTLINE, "descartada": ft.Icons.CANCEL,
              "anulada": ft.Icons.CANCEL}.get(estado, ft.Icons.CHECK_CIRCLE)
-    color = ft.Colors.ERROR if estado == "pendiente" else ft.Colors.PRIMARY
-    fila.content.controls += [app.txt(precio, 22, True), con_icono(app, icono, marca, 17, color, True)]
-    fila.opacity = 0.5 if estado in ("descartada", "anulada") else 1
+    rubro = linea["p_categoria"] or linea["rubro"]
+    tinta = app.tinta(rubro)  # sobre un rubro de color, todo va con la letra que contrasta
+    color = tinta or (ft.Colors.ERROR if estado == "pendiente" else ft.Colors.PRIMARY)
+    fila = app.fila(linea["descripcion"], detalles, lambda: revisar_renglon(app, linea["id"]),
+                    rubro=rubro, tono=orden,
+                    extra=[app.txt(precio, 22, True, color=tinta),
+                           con_icono(app, icono, marca, 17, color, True)])
+    fila.opacity = 0.5 if estado in ("descartada", "anulada") and not tinta else 1
     return fila
 
 
@@ -181,7 +186,7 @@ def revisar(app, id_):
                 f"N° {r['numero']}" if r["numero"] else "",
                 f"Total {d.pesos(r['total'])}" if r["total"] else "") if x)))
         partes.append(app.txt(f"Renglones ({len(lineas)})", 20, True))
-        partes += [renglon_recibo(app, l) for l in lineas]
+        partes += [renglon_recibo(app, l, orden) for orden, l in enumerate(lineas)]
         if r["estado"] != "rechazada":
             partes += [ft.Container(height=12), app.boton("Anular este recibo", anular)]
         cuerpo.controls = partes
@@ -257,8 +262,8 @@ def elegir_proveedor(app, id_):
     def pintar():
         texto = d.limpiar(nombre.value)
         proveedores = app.base.buscar_proveedores(texto)
-        lista.controls = [app.fila(v["nombre"], accion=lambda v=v: elegir(v["id"]))
-                          for v in proveedores]
+        lista.controls = [app.fila(v["nombre"], accion=lambda v=v: elegir(v["id"]), tono=i)
+                          for i, v in enumerate(proveedores)]
         nuevo = texto or dice
         if nuevo and not any(v["busqueda"] == d.normalizar(nuevo) for v in proveedores):
             lista.controls.append(app.boton(
@@ -295,6 +300,10 @@ def revisar_renglon(app, linea_id):
         partes = [app.apagado("En el recibo dice:"), app.txt(linea["descripcion"], 22, True)]
         if linea["cantidad"]:
             partes.append(app.apagado(f"Cantidad: {linea['cantidad'].replace('.', ',')}"))
+        if (linea["unidades"] or 1) > 1 or linea["contenido"]:  # lo que la IA entendió del bulto
+            partes.append(app.apagado("La IA leyó que cada uno trae: "
+                                      + d.describir(linea["unidades"] or 1, linea["contenido"],
+                                                    linea["unidad"])))
         avisos = app.recibos.avisos(linea)
         if avisos and linea["estado"] != "guardada":
             partes.append(carteles(app, avisos))
@@ -307,6 +316,7 @@ def revisar_renglon(app, linea_id):
             for p in app.recibos.parecidos(linea["descripcion"]):
                 partes.append(app.boton(f"¿Es «{p['nombre']}»?",
                                         lambda p=p: poner_producto(app, linea_id, p["id"], nivel)))
+        partes.append(fila_rubro(app, linea, editable, linea_id))
         if linea["producto_id"]:
             como = (d.describir(linea["s_unidades"], linea["s_contenido"], linea["s_unidad"])
                     if linea["presentacion_id"] else "Elegir cómo viene")
@@ -314,9 +324,12 @@ def revisar_renglon(app, linea_id):
                 como, ["Cómo viene"],
                 (lambda: elegir_presentacion(app, linea_id, nivel)) if editable else None,
                 elegido=not linea["presentacion_id"]))
+        unitario = (d.resumen_unitario(linea["centavos"], linea["s_unidades"], linea["s_contenido"],
+                                       linea["s_unidad"])
+                    if linea["presentacion_id"] and linea["centavos"] else "")
         partes.append(app.fila(
             d.pesos(linea["centavos"]) if linea["centavos"] else "Escribir precio",
-            ["Precio de cada uno"],
+            ["Precio de cada uno", unitario],
             (lambda: escribir_precio(app, linea_id)) if editable else None,
             elegido=not linea["centavos"]))
         if editable and linea["alternativo"] and linea["alternativo"] != linea["centavos"]:
@@ -341,6 +354,27 @@ def revisar_renglon(app, linea_id):
     pintar()
 
 
+def fila_rubro(app, linea, editable, linea_id):
+    """El rubro del renglón: si el producto ya tiene uno es ese; si no, el que propuso la IA
+    (o el que se elija) se le pone al producto cuando se guarda el recibo."""
+    del_producto = linea["p_categoria"]
+    rubro = del_producto or linea["rubro"]
+    if del_producto:
+        detalle = "Rubro del producto"
+        def cambiar():
+            pantallas_datos.elegir_rubro(
+                app, rubro, lambda letra: app.base.editar_producto(linea["producto_id"], categoria=letra),
+                "Rubro del producto", linea["producto"])
+    else:
+        detalle = ("Rubro · se le pone al producto cuando guardes" if rubro
+                   else "Rubro · elegilo si querés")
+        def cambiar():
+            pantallas_datos.elegir_rubro(
+                app, rubro, lambda letra: app.recibos.cambiar_linea(linea_id, rubro=letra),
+                "Rubro", linea["descripcion"])
+    return app.fila(app.etiqueta(rubro), [detalle], cambiar if editable else None, rubro=rubro)
+
+
 def poner_producto(app, linea_id, producto_id, nivel):
     linea = app.recibos.linea(linea_id)
     presentacion_id = presentacion_que_coincide(app, producto_id, linea)
@@ -351,34 +385,32 @@ def poner_producto(app, linea_id, producto_id, nivel):
 
 
 def elegir_producto(app, linea_id, nivel):
+    """El nombre arranca con lo que leyó la IA: se puede dejar igual o corregir un detalle.
+    Si se crea con ese nombre, el recibo siguiente lo reconoce solo."""
     linea = app.recibos.linea(linea_id)
-    nombre = app.campo("¿Qué producto?", on_change=app.seguro(lambda: pintar()))
+    leido = "" if linea["descripcion"].startswith("(") else linea["descripcion"]
+    nombre = app.campo("¿Qué producto?", leido, on_change=app.seguro(lambda: pintar()))
     lista = columna()
 
     def elegir(producto_id):
         poner_producto(app, linea_id, producto_id, nivel)
 
-    def nuevo():
-        sugerido = "" if linea["descripcion"].startswith("(") else linea["descripcion"].capitalize()
-        campo = app.campo("Nombre del producto nuevo", sugerido, autofocus=True)
-        boton = app.boton("Crear", lambda: elegir(app.base.crear_producto(campo.value or "")), True)
-        campo.on_submit = boton.on_click
-        app.abrir("Producto nuevo", [app.arriba(campo), boton])
-
     def pintar():
         texto = d.limpiar(nombre.value)
-        productos = (app.base.buscar_productos(texto, 6) if texto
-                     else app.recibos.parecidos(linea["descripcion"], 6))
-        lista.controls = [app.fila(p["nombre"], accion=lambda p=p: elegir(p["id"])) for p in productos]
-        if not texto:
-            lista.controls.append(app.boton("Es un producto nuevo", nuevo, True))
-        elif not app.base.producto_con_nombre(texto):
+        productos = app.base.buscar_productos(texto, 5) if texto else []
+        parecidos = not productos
+        if parecidos:  # con palabras sueltas del texto, por si el nombre completo no coincide
+            productos = app.recibos.parecidos(texto or linea["descripcion"], 5)
+        lista.controls = ([app.apagado("Se parecen:", 16)] if parecidos and productos else [])
+        lista.controls += [app.fila(p["nombre"], accion=lambda p=p: elegir(p["id"]),
+                                    rubro=p["categoria"], tono=i) for i, p in enumerate(productos)]
+        if texto and not app.base.producto_con_nombre(texto):
             lista.controls.append(app.boton(
                 f"Crear «{texto}»", lambda: elegir(app.base.crear_producto(texto)), True))
         app.page.update()
 
-    app.abrir("Producto", [app.arriba(nombre), app.apagado(linea["descripcion"]), lista],
-              al_volver=pintar)
+    app.abrir("Producto", [app.arriba(nombre), app.apagado(f"En el recibo dice: {linea['descripcion']}"),
+                           lista], al_volver=pintar)
     pintar()
 
 
