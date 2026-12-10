@@ -13,6 +13,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 import datos as d
+import rubros
 
 VERSION_FORMATO = 1
 MAXIMO_CENTAVOS = 99_999_999_99
@@ -46,6 +47,7 @@ Respondé SOLO con el JSON, dentro de un bloque de código, con esta forma:
       "unidad_contenido": "g | kg | ml | l, o null",
       "precio_unitario": número o null,
       "descuento": número o null,
+      "rubro": "una letra, o null",
       "total": número o null,
       "duda": "qué no pudiste leer bien, o null"
     }
@@ -61,7 +63,19 @@ Reglas:
 5. "cantidad" es cuántos se compraron o cotizaron. "precio_unitario" es el precio de UNO de esos.
 6. "unidades_por_bulto" es cuántas unidades trae cada uno: un pack de 12 es 12, una unidad suelta es 1. Si no se sabe, null.
 7. "contenido" y "unidad_contenido" son el tamaño de cada unidad (900 y "ml"). Si se vende suelto por kilo o por litro: contenido 1, unidad "kg" o "l", y en "cantidad" los kilos o litros.
-8. No cambies ningún número para que las cuentas cierren. Si no cierran, decilo en "dudas"."""
+8. No cambies ningún número para que las cuentas cierren. Si no cierran, decilo en "dudas".
+9. "rubro" es UNA letra de esta lista. Si no encaja con claridad o dudás entre dos, poné null:
+@@RUBROS@@
+10. Los rubros son una ayuda para ordenar: no cambian ningún precio ni cantidad."""
+_PEDIDO_BASE = PEDIDO
+
+
+def pedido(lista_de_rubros=None) -> str:
+    """El pedido para la IA, con los rubros que hay ahora en la base (o los de fábrica)."""
+    return _PEDIDO_BASE.replace("@@RUBROS@@", rubros.texto_para_ia(lista_de_rubros))
+
+
+PEDIDO = pedido()
 
 _UNIDADES = {
     "g": "g", "gr": "g", "grs": "g", "gramos": "g",
@@ -252,6 +266,7 @@ def _renglon(r: dict) -> dict:
         "unidades": unidades, "contenido": contenido, "unidad": unidad,
         "cantidad": "" if cantidad is None else format(cantidad.normalize(), "f"),
         "centavos": precio, "alternativo": alternativo, "avisos": avisos,
+        "rubro": rubros.letra_de(r.get("rubro")),
         "_total": total or (int(unitario * cantidad) if unitario and cantidad else None),
     }
 
