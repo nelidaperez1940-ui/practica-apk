@@ -15,10 +15,12 @@ from datetime import date, datetime, timedelta
 import flet as ft
 
 import datos as d
+import pantallas_datos
 import pantallas_recibo
+import rubros
 from recibos import Recibos
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 LETRAS = {"normal": ("Normal", 1.0), "grande": ("Grande", 1.15), "muy": ("Muy grande", 1.3)}
 STOCK = {"mucho": "mucho stock", "poco": "poco stock", "nada": "sin stock", "sin_dato": ""}
 DIAS_PRECIO_VIEJO = 30
@@ -60,6 +62,8 @@ class App:
         self.base = base
         self.recibos = Recibos(base)
         self.contador = 0
+        self.version = VERSION
+        self.cargar_rubros()
         letra = base.ajuste("letra", "grande")
         self.letra = letra if letra in LETRAS else "grande"
 
@@ -108,15 +112,61 @@ class App:
         return clase(content=self.txt(texto, 19, True, text_align=ft.TextAlign.CENTER),
                      icon=icono, style=estilo, on_click=self.seguro(accion), **otros)
 
-    def fila(self, titulo, detalles=(), accion=None, elegido=False) -> ft.Container:
-        """Un renglón grande para tocar."""
-        columna = [self.txt(titulo, 20, True)]
-        columna += [self.apagado(x) for x in detalles if x]
+    def cargar_rubros(self):
+        """Los rubros de la base, con sus colores listos para pintar."""
+        self.rubros = {r["letra"]: r for r in self.base.rubros()}
+        self.estilos = {letra: rubros.estilo(r["color"]) for letra, r in self.rubros.items()}
+
+    def tinta(self, letra):
+        """El color de letra que se lee sobre ese rubro (None: el de siempre)."""
+        estilo = self.estilos.get(letra)
+        return estilo["texto"] if estilo else None
+
+    def etiqueta(self, letra) -> str:
+        return f"{letra} · {self.rubros[letra]['nombre']}" if letra in self.rubros else "Sin rubro"
+
+    def insignia(self, letra, tamano=38) -> ft.Container:
+        """El cuadradito con la letra del rubro, en su color."""
+        e = self.estilos[letra]
+        return ft.Container(self.txt(letra, 20, True, color=e["texto"]), width=self.t(tamano),
+                            height=self.t(tamano), alignment=ft.Alignment.CENTER, bgcolor=e["base"],
+                            border_radius=10, border=ft.Border.all(2, e["texto"]))
+
+    def encabezado(self, letra, cantidad) -> ft.Container:
+        """El título de un grupo de productos de un mismo rubro."""
+        e = self.estilos.get(letra)
+        tinta = e["texto"] if e else None
         return ft.Container(
-            ft.Column(columna, spacing=2, tight=True, horizontal_alignment=ESTIRAR),
-            padding=14, border_radius=14, ink=accion is not None,
-            bgcolor=ft.Colors.PRIMARY_CONTAINER if elegido else ft.Colors.SURFACE_CONTAINER_HIGH,
-            on_click=self.seguro(accion) if accion else None)
+            ft.Row([self.txt(self.etiqueta(letra), 18, True, color=tinta, expand=True),
+                    self.txt(str(cantidad), 18, True, color=tinta)]),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=8), border_radius=10,
+            bgcolor=e["base"] if e else ft.Colors.OUTLINE_VARIANT)
+
+    def fila(self, titulo, detalles=(), accion=None, elegido=False, rubro="", tono=None,
+             extra=()) -> ft.Container:
+        """Un renglón grande para tocar.
+
+        Con 'rubro' se pinta con el color de ese rubro y lleva su letra. Con 'tono' (0, 1, 2...)
+        los renglones seguidos alternan entre dos tonalidades parecidas, para que se note el avance
+        al deslizar. La letra siempre es la que contrasta con el fondo. 'extra': más controles
+        debajo (si el renglón es de un rubro, pintalos con tinta(rubro))."""
+        estilo = None if elegido else self.estilos.get(rubro)
+        impar = (tono or 0) % 2
+        if estilo:
+            fondo, tinta = estilo["b" if impar else "a"], estilo["texto"]
+        else:
+            tinta = None
+            fondo = (ft.Colors.PRIMARY_CONTAINER if elegido else
+                     ft.Colors.SURFACE_CONTAINER_HIGHEST if impar else ft.Colors.SURFACE_CONTAINER_HIGH)
+        textos = [self.txt(titulo, 20, True, color=tinta)]
+        textos += [self.txt(x, 16, color=tinta) if tinta else self.apagado(x) for x in detalles if x]
+        columna = ft.Column([*textos, *extra], spacing=2, tight=True, horizontal_alignment=ESTIRAR)
+        contenido = columna
+        if estilo:
+            contenido = ft.Row([self.insignia(rubro), ft.Container(columna, expand=True)], spacing=12,
+                               vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        return ft.Container(contenido, padding=14, border_radius=14, ink=accion is not None,
+                            bgcolor=fondo, on_click=self.seguro(accion) if accion else None)
 
     def opciones(self, textos: dict, elegida, al_elegir, tamano=18, alto=11) -> ft.Row:
         """Botones lado a lado donde queda marcado el elegido. textos: {valor: texto}."""
@@ -238,12 +288,29 @@ class App:
 
     # =============================================================== inicio
 
+    def ficha_de_rubro(self, letra, marcada, al_tocar) -> ft.Container:
+        """Una tecla chica para filtrar por rubro. "?" son los que no tienen rubro."""
+        e = self.estilos.get(letra)
+        fondo, tinta = (e["base"], e["texto"]) if e else (ft.Colors.SURFACE_CONTAINER_HIGHEST, None)
+        ancho = round(46 * min(LETRAS[self.letra][1], 1.15))
+        return ft.Container(
+            self.txt(letra or "?", 20, True, color=tinta), width=ancho, height=ancho,
+            alignment=ft.Alignment.CENTER, bgcolor=fondo, border_radius=12, ink=True,
+            border=ft.Border.all(5 if marcada else 1, tinta or ft.Colors.OUTLINE),
+            on_click=self.seguro(lambda: al_tocar(letra)))
+
     def inicio(self):
+        self.cargar_rubros()
         buscar = self.campo("Buscar producto", on_change=self.seguro(lambda: pintar()))
         aviso = ft.Column(tight=True, horizontal_alignment=ESTIRAR)
         lista = ft.Column(spacing=8, tight=True, horizontal_alignment=ESTIRAR)
+        teclas = ft.Row(wrap=True, spacing=6, run_spacing=6)
+        sobre_rubro = ft.Column(tight=True, spacing=8, horizontal_alignment=ESTIRAR)
+        filtro = {"rubro": None}  # None: todos. "": sin rubro. Una letra: ese rubro
+        modo = {"orden": self.base.ajuste("orden_inicio", "reciente")}
+        orden_lista = ft.Column(tight=True, horizontal_alignment=ESTIRAR)
 
-        def renglon(p):
+        def renglon(p, orden):
             ultimo = self.base.ultimo_del_producto(p["id"])
             detalle = "Sin precios todavía"
             if ultimo:
@@ -251,28 +318,69 @@ class App:
                            f"{ultimo['proveedor']} · {fecha_corta(ultimo['fecha'])}"
                            + (" · oferta" if ultimo["tipo"] == "oferta" else ""))
             return self.fila(p["nombre"], detalle if ultimo else [detalle],
-                             lambda: self.ficha(p["id"]))
+                             lambda: self.ficha(p["id"]), rubro=p["categoria"], tono=orden)
 
         cargar = self.boton("Cargar precios", lambda: self.elegir_proveedor(), True, ft.Icons.ADD)
 
         importar = self.boton("Recibo con IA", lambda: pantallas_recibo.entrada(self),
                               icono=ft.Icons.RECEIPT_LONG)
 
+        def filtrar(letra):
+            filtro["rubro"] = None if filtro["rubro"] == letra else letra
+            pintar()
+
+        def ordenar(valor):
+            modo["orden"] = valor
+            self.base.guardar_ajuste("orden_inicio", valor)
+            pintar()
+
         def pintar():
             texto = d.limpiar(buscar.value)
-            cargar.visible = importar.visible = not texto  # buscando, los resultados necesitan el lugar
-            productos = self.base.buscar_productos(texto)
-            lista.controls = [renglon(p) for p in productos]
+            rubro = filtro["rubro"]
+            cargar.visible = importar.visible = not texto and rubro is None  # los resultados necesitan el lugar
+            cuenta = self.base.contar_por_rubro()
+            if rubro and rubro not in self.rubros:
+                rubro = filtro["rubro"] = None
+            teclas.controls = [self.ficha_de_rubro(letra, rubro == letra, filtrar) for letra in self.rubros]
+            if cuenta[""]:
+                teclas.controls.append(self.ficha_de_rubro("", rubro == "", filtrar))
+            teclas.visible = sum(cuenta.values()) > 0
+            sobre_rubro.controls = []
+            por_rubro = modo["orden"] == "rubro" and rubro is None
+            orden_lista.controls = ([self.opciones({"reciente": "Más recientes", "rubro": "Por rubro"},
+                                                   modo["orden"], ordenar, 16, 8)]
+                                    if teclas.visible and rubro is None else [])
+            if rubro is not None:
+                cuantos = cuenta[rubro]
+                sobre_rubro.controls = [self.encabezado(rubro, cuantos)]
+                if rubro == "" and cuantos:
+                    sobre_rubro.controls.append(self.boton(
+                        "Clasificarlos", lambda: pantallas_datos.clasificar(self), True, ft.Icons.PALETTE))
+            productos = self.base.buscar_productos(
+                texto, 100 if rubro is not None else 300 if por_rubro else 30, rubro=rubro)
+            if por_rubro:  # una sección por rubro, en el orden de las teclas, y al final los sin rubro
+                grupos = {}
+                for p in productos:
+                    grupos.setdefault(p["categoria"] if p["categoria"] in self.rubros else "", []).append(p)
+                lista.controls = []
+                for letra in [*self.rubros, ""]:
+                    if letra in grupos:
+                        lista.controls.append(self.encabezado(letra, len(grupos[letra])))
+                        lista.controls += [renglon(p, i) for i, p in enumerate(grupos[letra])]
+            else:
+                lista.controls = [renglon(p, i) for i, p in enumerate(productos)]
             if not productos:
                 lista.controls = [self.apagado(
                     "No hay ningún producto con ese nombre." if texto
+                    else "No hay productos en este rubro." if rubro is not None
                     else "Todavía no hay nada cargado. Tocá «Cargar precios».", 18)]
             sin_copiar = self.base.precios_sin_copiar()
+            tranquilo = not texto and rubro is None  # buscando o filtrando, los resultados necesitan el lugar
             aviso.controls = [self.fila(
                 f"Hay {sin_copiar} precios sin copia de seguridad", ["Tocá para guardarla"],
-                self.ajustes, elegido=True)] if sin_copiar >= 20 and not texto else []
+                self.ajustes, elegido=True)] if sin_copiar >= 20 and tranquilo else []
             por_revisar = self.recibos.por_revisar()
-            if por_revisar and not texto:
+            if por_revisar and tranquilo:
                 aviso.controls.insert(0, self.fila(
                     "Seguir revisando",
                     [f"{por_revisar} recibo{'s' if por_revisar > 1 else ''} sin terminar"],
@@ -280,7 +388,7 @@ class App:
             self.page.update()
 
         self.abrir("NegocIA",
-                   [self.arriba(buscar), cargar, importar, aviso, lista],
+                   [self.arriba(buscar), teclas, orden_lista, sobre_rubro, cargar, importar, aviso, lista],
                    acciones=[ft.IconButton(icon=ft.Icons.SETTINGS, icon_size=30,
                                            on_click=self.seguro(self.ajustes))],
                    al_volver=pintar)
@@ -365,8 +473,9 @@ class App:
         def pintar():
             texto = d.limpiar(nombre.value)
             productos = self.base.buscar_productos(texto, 6) if texto else []
-            lista.controls = [self.fila(p["nombre"], accion=lambda p=p: self.elegir_presentacion(carga, p))
-                              for p in productos]
+            lista.controls = [self.fila(p["nombre"], accion=lambda p=p: self.elegir_presentacion(carga, p),
+                                        rubro=p["categoria"], tono=i)
+                              for i, p in enumerate(productos)]
             if texto and not self.base.producto_con_nombre(texto):
                 lista.controls.append(self.boton(f"Crear «{texto}»", lambda: crear(texto), True))
             guardado.controls = ([ft.Row([
@@ -609,6 +718,7 @@ class App:
             extra = " · ".join(x for x in (producto["marca"], producto["observaciones"]) if x)
             if extra:
                 partes.append(self.apagado(extra))
+            partes.append(self.cartel_rubro(producto["categoria"], lambda: self.elegir_rubro_de(producto)))
             partes.append(self.boton("Cargar un precio", lambda: self.elegir_proveedor(producto),
                                      True, ft.Icons.ADD))
             for p in self.base.presentaciones(producto_id):
@@ -616,7 +726,7 @@ class App:
             if historial:
                 partes.append(self.txt("Historial", 20, True))
                 partes.append(self.apagado("Tocá un renglón para anularlo."))
-            partes += [self.renglon_historial(f, pintar) for f in historial]
+            partes += [self.renglon_historial(f, pintar, i) for i, f in enumerate(historial)]
             cuerpo.controls = partes
             self.page.update()
 
@@ -625,6 +735,23 @@ class App:
                                            on_click=self.seguro(lambda: self.editar_producto(producto_id)))],
                    al_volver=pintar)
         pintar()
+
+    def cartel_rubro(self, letra, accion) -> ft.Container:
+        """El rubro del producto, grande y del color de su tecla."""
+        e = self.estilos.get(letra)
+        return ft.Container(
+            ft.Row([self.txt(self.etiqueta(letra) if e else "Sin rubro · tocá para elegir", 19, True,
+                             color=e["texto"] if e else None, expand=True),
+                    ft.Icon(ft.Icons.EDIT, size=self.t(22), color=e["texto"] if e else None)]),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10), border_radius=12, ink=True,
+            bgcolor=e["base"] if e else ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            on_click=self.seguro(accion))
+
+    def elegir_rubro_de(self, producto):
+        pantallas_datos.elegir_rubro(
+            self, producto["categoria"],
+            lambda letra: self.base.editar_producto(producto["id"], categoria=letra),
+            "Rubro del producto", producto["nombre"])
 
     def resumen_presentacion(self, p) -> ft.Container:
         columna = [self.txt(describir(p), 20, True)]
@@ -650,7 +777,7 @@ class App:
         return ft.Container(ft.Column(columna, spacing=4, tight=True, horizontal_alignment=ESTIRAR),
                             padding=14, border_radius=14, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH)
 
-    def renglon_historial(self, f, al_anular) -> ft.Container:
+    def renglon_historial(self, f, al_anular, orden=0) -> ft.Container:
         anulado = bool(f["anulado_en"])
         texto = f"{fecha_corta(f['fecha'])}  {d.pesos(f['centavos'])}"
         detalle = f"{f['proveedor']} · {describir(f)} · {f['tipo']}"
@@ -663,7 +790,7 @@ class App:
             "¿Anular este precio?",
             f"{texto}\n{detalle}\n\nDeja de contar, pero queda anotado en el historial.",
             "Anular", anular)
-        fila = self.fila(("ANULADO  " if anulado else "") + texto, [detalle], accion)
+        fila = self.fila(("ANULADO  " if anulado else "") + texto, [detalle], accion, tono=orden)
         fila.opacity = 0.5 if anulado else 1
         return fila
 
@@ -730,6 +857,9 @@ class App:
             cuerpo.controls = [renglon("Nombre", "nombre", producto),
                                renglon("Marca", "marca", producto),
                                renglon("Observaciones", "observaciones", producto),
+                               self.fila("Rubro", [self.etiqueta(producto["categoria"])],
+                                         lambda: self.elegir_rubro_de(producto),
+                                         rubro=producto["categoria"]),
                                self.txt("Presentaciones", 20, True),
                                *[presentacion(p) for p in self.base.presentaciones(producto_id)],
                                ft.Container(height=12),
@@ -745,7 +875,8 @@ class App:
         def pintar():
             lista = self.base.buscar_proveedores()
             cuerpo.controls = [self.fila(v["nombre"], [v["telefono"], v["observaciones"]],
-                                         lambda v=v: self.editar_proveedor(v["id"])) for v in lista]
+                                         lambda v=v: self.editar_proveedor(v["id"]), tono=i)
+                               for i, v in enumerate(lista)]
             if not lista:
                 cuerpo.controls = [self.apagado("Se crean solos al cargar precios.", 18)]
             self.page.update()
@@ -791,6 +922,8 @@ class App:
                 self.txt("Tamaño de letra", 20, True),
                 self.opciones({k: v[0] for k, v in LETRAS.items()}, self.letra, cambiar_letra, 16),
                 self.boton("Proveedores", self.proveedores, icono=ft.Icons.LOCAL_SHIPPING),
+                self.boton("Rubros y colores", lambda: pantallas_datos.rubros(self),
+                           icono=ft.Icons.PALETTE),
                 ft.Divider(),
                 self.txt("Copia de seguridad", 20, True),
                 self.apagado(f"Productos: {totales['productos']} · Precios: {totales['precios']}\n"
@@ -801,6 +934,13 @@ class App:
             ]
             if self.base.hay_restauracion_para_deshacer():
                 cuerpo.controls.append(self.boton("Deshacer la última restauración", self.deshacer))
+            cuerpo.controls += [
+                ft.Divider(),
+                self.txt("Datos en JSON", 20, True),
+                self.apagado("Para que una IA te ayude a ordenar los datos (por ejemplo, ponerle rubro "
+                             "a los productos) y volver a cargar lo que devuelve."),
+                self.boton("Exportar e importar", lambda: pantallas_datos.pantalla_json(self),
+                           icono=ft.Icons.DATA_OBJECT)]
             cuerpo.controls += [ft.Divider(), self.apagado(f"NegocIA {VERSION} (alpha)")]
             self.page.update()
 
@@ -857,6 +997,7 @@ class App:
         """Vuelve a armar todo desde el inicio (cambió la letra o los datos)."""
         letra = self.base.ajuste("letra", self.letra)
         self.letra = letra if letra in LETRAS else "grande"
+        self.cargar_rubros()
         self.page.views.clear()
         self.inicio()
 
