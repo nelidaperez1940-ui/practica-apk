@@ -4,6 +4,7 @@ from datetime import date
 
 import flet as ft
 
+import aprender
 import datos as d
 import importar
 import pantallas_datos
@@ -222,8 +223,10 @@ def revisar(app, id_):
             return
 
         def hacer():
-            app.recibos.confirmar(id_)
-            pintar()
+            cuantos = app.recibos.confirmar(id_)
+            aviso = f"Se guardaron {cuantos} precio{'s' if cuantos > 1 else ''}"
+            aviso += f". Falta revisar {quedan}." if quedan else f" de {r['proveedor'] or 'el proveedor'}."
+            app.ir_al_inicio(aviso)
 
         texto = (f"{r['proveedor']}\n{fecha_larga(r['fecha'])}\n"
                  f"{'Compra' if r['tipo'] == 'compra' else 'Oferta'}")
@@ -236,12 +239,12 @@ def revisar(app, id_):
 
     def cerrar():
         app.recibos.cerrar(id_)
-        pintar()
+        app.ir_al_inicio("Recibo cerrado.")
 
     def anular():
         def hacer():
             app.recibos.anular(id_)
-            pintar()
+            app.ir_al_inicio("Se anuló el recibo.")
         app.preguntar("¿Anular este recibo?",
                       "Los precios que se hayan guardado de este recibo dejan de contar.",
                       "Anular", hacer)
@@ -324,8 +327,9 @@ def revisar_renglon(app, linea_id):
                 como, ["Cómo viene"],
                 (lambda: elegir_presentacion(app, linea_id, nivel)) if editable else None,
                 elegido=not linea["presentacion_id"]))
+        partes.append(fila_precio_por(app, linea, editable, linea_id))
         unitario = (d.resumen_unitario(linea["centavos"], linea["s_unidades"], linea["s_contenido"],
-                                       linea["s_unidad"])
+                                       linea["s_unidad"], linea["precio_por"] or "unidad")
                     if linea["presentacion_id"] and linea["centavos"] else "")
         partes.append(app.fila(
             d.pesos(linea["centavos"]) if linea["centavos"] else "Escribir precio",
@@ -373,6 +377,33 @@ def fila_rubro(app, linea, editable, linea_id):
                 app, rubro, lambda letra: app.recibos.cambiar_linea(linea_id, rubro=letra),
                 "Rubro", linea["descripcion"])
     return app.fila(app.etiqueta(rubro), [detalle], cambiar if editable else None, rubro=rubro)
+
+
+def fila_precio_por(app, linea, editable, linea_id):
+    """Cómo se compara el precio de este renglón y de dónde salió. Si el producto ya tiene una elección
+    propia, corregirla acá la corrige en el producto; si no, queda para el renglón y se le pone al
+    producto cuando se guarda el recibo."""
+    valor = linea["precio_por"] or "unidad"
+    detalle = app.recibos.explicar_precio_por(linea)
+    if linea["p_precio_por"]:
+        def poner(nuevo):
+            app.base.editar_producto(linea["producto_id"], precio_por=nuevo)
+            app.recibos.recalcular_precio_por(linea_id)
+
+        def cambiar():
+            elegir_precio_por_del_renglon(app, linea["p_precio_por"], poner, linea, True)
+    else:
+        def cambiar():
+            elegir_precio_por_del_renglon(app, "" if linea["precio_por_origen"] != "vos" else valor,
+                              lambda nuevo: app.recibos.cambiar_linea(linea_id, precio_por=nuevo),
+                              linea, False)
+    return app.fila("Precio " + aprender.NOMBRES[valor], [detalle, "Tocá para cambiarlo" if editable else ""],
+                    cambiar if editable else None)
+
+
+def elegir_precio_por_del_renglon(app, actual, al_elegir, linea, permitir_dejar):
+    pantallas_datos.elegir_precio_por(app, actual, al_elegir, "Cómo comparar",
+                                      linea["producto"] or linea["descripcion"], permitir_dejar)
 
 
 def poner_producto(app, linea_id, producto_id, nivel):
