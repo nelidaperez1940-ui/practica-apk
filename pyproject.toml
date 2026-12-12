@@ -1,6 +1,6 @@
 [project]
 name = "negocia"
-version = "0.2.1"
+version = "0.2.3"
 requires-python = ">=3.10"
 dependencies = ["flet==1.1.4"]
 
@@ -13,3 +13,8 @@ product = "NegocIA"
 
 [tool.flet.app]
 path = "src"
+
+# Permite que el celular le pida los rubros a VERITAS por el Wi-Fi de la casa (http, sin candado).
+# Si la compilación se queja de esto, borrá estas dos líneas: pegar el JSON a mano sigue andando.
+[tool.flet.android.manifest_application]
+usesCleartextTraffic = true
