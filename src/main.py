@@ -14,13 +14,14 @@ from datetime import date, datetime, timedelta
 
 import flet as ft
 
+import aprender
 import datos as d
 import pantallas_datos
 import pantallas_recibo
 import rubros
 from recibos import Recibos
 
-VERSION = "0.2.1"
+VERSION = "0.2.3"
 LETRAS = {"normal": ("Normal", 1.0), "grande": ("Grande", 1.15), "muy": ("Muy grande", 1.3)}
 STOCK = {"mucho": "mucho stock", "poco": "poco stock", "nada": "sin stock", "sin_dato": ""}
 DIAS_PRECIO_VIEJO = 30
@@ -115,12 +116,14 @@ class App:
     def cargar_rubros(self):
         """Los rubros de la base, con sus colores listos para pintar."""
         self.rubros = {r["letra"]: r for r in self.base.rubros()}
-        self.estilos = {letra: rubros.estilo(r["color"]) for letra, r in self.rubros.items()}
+        self.estilos = {letra: rubros.estilo(r["color"], r["color_texto"], r["tono_a"], r["tono_b"],
+                                             r["texto_lista"])
+                        for letra, r in self.rubros.items()}
 
     def tinta(self, letra):
-        """El color de letra que se lee sobre ese rubro (None: el de siempre)."""
+        """El color de letra que se lee sobre los renglones de ese rubro (None: el de siempre)."""
         estilo = self.estilos.get(letra)
-        return estilo["texto"] if estilo else None
+        return estilo["texto_fila"] if estilo else None
 
     def etiqueta(self, letra) -> str:
         return f"{letra} · {self.rubros[letra]['nombre']}" if letra in self.rubros else "Sin rubro"
@@ -153,7 +156,7 @@ class App:
         estilo = None if elegido else self.estilos.get(rubro)
         impar = (tono or 0) % 2
         if estilo:
-            fondo, tinta = estilo["b" if impar else "a"], estilo["texto"]
+            fondo, tinta = estilo["b" if impar else "a"], estilo["texto_fila"]
         else:
             tinta = None
             fondo = (ft.Colors.PRIMARY_CONTAINER if elegido else
@@ -247,6 +250,21 @@ class App:
         self.page.run_task(tarea)
 
     # =============================================================== carteles
+
+    def confirmado(self, texto):
+        """Un cartelito que se va solo: cuenta que se guardó algo sin pedir que toques nada."""
+        try:
+            self.page.show_dialog(ft.SnackBar(
+                content=self.txt(texto, 18, color=ft.Colors.ON_INVERSE_SURFACE),
+                duration=5000, show_close_icon=True))
+        except Exception:
+            traceback.print_exc()
+
+    def ir_al_inicio(self, mensaje=""):
+        """Al terminar algo, se vuelve al menú principal (y se cuenta qué pasó)."""
+        self.volver_a(1)
+        if mensaje:
+            self.confirmado(mensaje)
 
     def avisar(self, titulo, texto):
         self.page.show_dialog(ft.AlertDialog(
@@ -449,6 +467,7 @@ class App:
             carga["inicio"] = origen  # pantallas que había antes de elegir proveedor
             if producto:
                 carga["volver_a"] = origen
+                carga["desde_ficha"] = True  # un solo precio: al guardarlo se vuelve al menú
                 self.elegir_presentacion(carga, producto)
             else:
                 self.elegir_producto(carga)
@@ -620,7 +639,8 @@ class App:
         visor = self.txt("$ 0", 36, True, text_align=ft.TextAlign.CENTER)
         detalle = self.txt("", 15, text_align=ft.TextAlign.CENTER)
         stock = ft.Column(tight=True, horizontal_alignment=ESTIRAR)
-        datos_p = (presentacion["unidades"], presentacion["contenido"], presentacion["unidad"])
+        datos_p = (presentacion["unidades"], presentacion["contenido"], presentacion["unidad"],
+                   aprender.de_un_producto(self.base, self.base.producto(producto["id"]))[0])
         que = describir(presentacion)
         bulto = presentacion["unidades"] > 1
 
@@ -675,7 +695,10 @@ class App:
             e["guardado"] = True
             carga["cargados"] += 1
             carga["aviso"] = f"Guardado: {producto['nombre']}, {que}: {d.pesos(centavos)}"
-            self.volver_a(carga["volver_a"])
+            if carga.get("desde_ficha"):
+                self.ir_al_inicio(carga["aviso"])
+            else:
+                self.volver_a(carga["volver_a"])
 
         arriba = [
             self.txt(producto["nombre"], 18, True, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
@@ -719,10 +742,12 @@ class App:
             if extra:
                 partes.append(self.apagado(extra))
             partes.append(self.cartel_rubro(producto["categoria"], lambda: self.elegir_rubro_de(producto)))
+            partes.append(self.fila_precio_por(producto))
             partes.append(self.boton("Cargar un precio", lambda: self.elegir_proveedor(producto),
                                      True, ft.Icons.ADD))
+            por = aprender.de_un_producto(self.base, producto)[0]
             for p in self.base.presentaciones(producto_id):
-                partes.append(self.resumen_presentacion(p))
+                partes.append(self.resumen_presentacion(p, por))
             if historial:
                 partes.append(self.txt("Historial", 20, True))
                 partes.append(self.apagado("Tocá un renglón para anularlo."))
@@ -753,11 +778,24 @@ class App:
             lambda letra: self.base.editar_producto(producto["id"], categoria=letra),
             "Rubro del producto", producto["nombre"])
 
-    def resumen_presentacion(self, p) -> ft.Container:
+    def fila_precio_por(self, producto) -> ft.Container:
+        """Cómo se compara el precio de este producto, de dónde salió, y para cambiarlo."""
+        valor, origen = aprender.de_un_producto(self.base, producto)
+        return self.fila(
+            "Precio " + aprender.NOMBRES[valor],
+            [aprender.explicar(self.base, origen, producto["nombre"], producto["categoria"]),
+             "Tocá para cambiarlo"],
+            lambda: pantallas_datos.elegir_precio_por(
+                self, producto["precio_por"],
+                lambda v: self.base.editar_producto(producto["id"], precio_por=v),
+                "Cómo comparar", producto["nombre"], permitir_dejar=True))
+
+    def resumen_presentacion(self, p, por) -> ft.Container:
         columna = [self.txt(describir(p), 20, True)]
         compra = self.base.ultima_compra(p["id"])
         if compra:
-            unitario = d.resumen_unitario(compra["centavos"], p["unidades"], p["contenido"], p["unidad"])
+            unitario = d.resumen_unitario(compra["centavos"], p["unidades"], p["contenido"], p["unidad"],
+                                          por)
             columna += [self.apagado("Última compra"),
                         self.txt(d.pesos(compra["centavos"]), 30, True, color=ft.Colors.PRIMARY),
                         self.txt(f"{compra['proveedor']} · {fecha_corta(compra['fecha'])}", 17)]
@@ -815,7 +853,6 @@ class App:
 
     def editar_producto(self, producto_id):
         cuerpo = ft.Column(spacing=8, tight=True, horizontal_alignment=ESTIRAR)
-        nivel = len(self.page.views)  # donde queda la ficha
 
         def renglon(titulo, clave, producto):
             return self.fila(titulo, [producto[clave] or "(vacío)"], lambda: self.editar_campo(
@@ -846,8 +883,9 @@ class App:
 
         def ocultar():
             def hacer():
+                nombre = self.base.producto(producto_id)["nombre"]
                 self.base.editar_producto(producto_id, activo=0)
-                self.volver_a(nivel - 1)
+                self.ir_al_inicio(f"Se ocultó «{nombre}».")
             self.preguntar("¿Ocultar el producto?",
                            "No se borra nada. Si más adelante creás uno con el mismo nombre, vuelve.",
                            "Ocultar", hacer)
@@ -860,6 +898,7 @@ class App:
                                self.fila("Rubro", [self.etiqueta(producto["categoria"])],
                                          lambda: self.elegir_rubro_de(producto),
                                          rubro=producto["categoria"]),
+                               self.fila_precio_por(producto),
                                self.txt("Presentaciones", 20, True),
                                *[presentacion(p) for p in self.base.presentaciones(producto_id)],
                                ft.Container(height=12),
