@@ -33,7 +33,12 @@ NOMBRES = {
     "alias_proveedor": "nombres de proveedores", "ajuste": "ajustes",
 }
 COLUMNAS = {"categoria": "rubro", "centavos": "precio", "presentacion_id": "presentación",
-            "proveedor_id": "proveedor", "producto_id": "producto", "activo": "visible"}
+            "proveedor_id": "proveedor", "producto_id": "producto", "activo": "visible",
+            # de la tabla de rubros, en palabras de la pantalla y no de la base
+            "color_defecto": "color de fábrica", "color_texto": "letra", "tono_a": "tonos de las filas",
+            "tono_b": "tonos de las filas", "texto_lista": "letra de las filas", "incluye": "qué incluye",
+            "no_va": "qué no va", "criterio": "criterio", "para_ia": "frase para la IA",
+            "clave": "clave de VERITAS"}
 # si cambia alguna de estas en un precio ya cargado, hay plata de por medio
 COLUMNAS_DE_PLATA = {"centavos", "fecha", "presentacion_id", "proveedor_id", "tipo", "anulado_en"}
 TECNICAS = {"creado_en", "modificado_en", "version", "busqueda"}
@@ -49,7 +54,12 @@ INSTRUCCIONES = [
     "Si no estás seguro de un valor, dejalo como estaba.",
     "producto.categoria es la letra de un rubro de la tabla «rubro», o '' si no tiene. Para clasificar "
     "mirá el nombre del producto y las columnas «incluye», «no_va» y «criterio» del rubro.",
-    "rubro.color es '#RRGGBB'. La app elige sola el color de la letra para que se lea bien.",
+    "rubro.color es '#RRGGBB'. «color_texto», «tono_a», «tono_b» y «texto_lista» (también '#RRGGBB') "
+    "pueden quedar vacíos '': la app elige sola colores que se lean bien. Si los ponés, tiene que haber "
+    "buen contraste entre la letra y el fondo, o la app los ignora.",
+    "«precio_por» dice cómo se compara el precio: 'unidad' (se vende entero: una botella de 1,25 L vale "
+    "lo que vale la botella) o 'medida' (se vende suelto o al corte: se mira el precio del kilo o del "
+    "litro). En «producto» puede ser '' (la app lo deduce); en «rubro» es lo habitual de ese rubro.",
     "Las columnas «busqueda», «creado_en», «modificado_en» y «version» las maneja la app: no hace "
     "falta que las toques.",
     "Los precios están en centavos enteros: $38,50 es 3850. «activo»: 1 es visible, 0 es oculto.",
@@ -351,7 +361,7 @@ def revisar(base: d.Base, texto: str) -> dict:
     for tabla, df in diferencias.items():
         partes = []
         if df["cambiadas"]:
-            que = ", ".join(sorted(COLUMNAS.get(c, c) for c in df["columnas"] if c != "busqueda")
+            que = ", ".join(sorted({COLUMNAS.get(c, c) for c in df["columnas"] if c != "busqueda"})
                             or ["nombre"])
             partes.append(f"{df['cambiadas']} cambian ({que})")
         if df["agregadas"]:
