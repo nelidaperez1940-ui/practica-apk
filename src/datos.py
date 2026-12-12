@@ -19,7 +19,7 @@ from decimal import Decimal
 
 import rubros
 
-VERSION_ESQUEMA = 3
+VERSION_ESQUEMA = 4
 
 # unidad que se muestra -> (unidad base, cuántas unidades base son)
 UNIDADES = {"g": ("g", 1), "kg": ("g", 1000), "ml": ("ml", 1), "l": ("ml", 1000)}
@@ -141,7 +141,7 @@ ESQUEMA_V2 = (
     "CREATE INDEX linea_por_importacion ON linea (importacion_id, orden)",
 )
 
-# 0.2.1: rubros (las teclas de VERITAS). El del producto es su columna "categoria" (la letra);
+# 0.2.1 y 0.2.2: rubros (las teclas de VERITAS). El del producto es su columna "categoria" (la letra);
 # el de cada renglón es el que propone la IA o elige la persona, y se pasa al producto al guardar.
 _HEX6 = "#" + "[0-9A-Fa-f]" * 6
 
@@ -155,13 +155,59 @@ ESQUEMA_V3 = (
   criterio TEXT NOT NULL DEFAULT '',
   para_ia TEXT NOT NULL DEFAULT '',
   orden INTEGER NOT NULL,
+  clave TEXT NOT NULL DEFAULT '',
+  color_defecto TEXT NOT NULL DEFAULT '' CHECK (color_defecto = '' OR color_defecto GLOB '{_HEX6}'),
+  color_texto TEXT NOT NULL DEFAULT '' CHECK (color_texto = '' OR color_texto GLOB '{_HEX6}'),
+  tono_a TEXT NOT NULL DEFAULT '' CHECK (tono_a = '' OR tono_a GLOB '{_HEX6}'),
+  tono_b TEXT NOT NULL DEFAULT '' CHECK (tono_b = '' OR tono_b GLOB '{_HEX6}'),
+  texto_lista TEXT NOT NULL DEFAULT '' CHECK (texto_lista = '' OR texto_lista GLOB '{_HEX6}'),
   {_COMUNES}
 )""",
     *rubros.sql_inicial(),
     "ALTER TABLE linea ADD COLUMN rubro TEXT NOT NULL DEFAULT ''",
 )
 
-ESQUEMAS = (ESQUEMA_V1, ESQUEMA_V2, ESQUEMA_V3)
+# 0.2.3: cómo se compara el precio de cada producto. "unidad": se vende entero (una botella de 1,25 L
+# vale lo que vale la botella); "medida": se vende suelto o al corte y conviene ver el kilo o el litro.
+#   producto.precio_por    lo que se eligió para ese producto ('' = todavía nada: lo deduce la app)
+#   rubro.precio_por       lo habitual del rubro (sirve cuando no hay otra pista)
+#   linea.precio_por       lo que se le propone a ese renglón, y de dónde salió (precio_por_origen)
+#   linea.precio_por_ia    lo que dijo la IA (queda aparte: se puede volver a mirar)
+_ELEGIBLE = "IN ('unidad', 'medida')"
+ESQUEMA_V4 = (
+    f"ALTER TABLE producto ADD COLUMN precio_por TEXT NOT NULL DEFAULT '' "
+    f"CHECK (precio_por = '' OR precio_por {_ELEGIBLE})",
+    f"ALTER TABLE rubro ADD COLUMN precio_por TEXT NOT NULL DEFAULT 'unidad' CHECK (precio_por {_ELEGIBLE})",
+    f"ALTER TABLE linea ADD COLUMN precio_por TEXT NOT NULL DEFAULT '' "
+    f"CHECK (precio_por = '' OR precio_por {_ELEGIBLE})",
+    f"ALTER TABLE linea ADD COLUMN precio_por_ia TEXT NOT NULL DEFAULT '' "
+    f"CHECK (precio_por_ia = '' OR precio_por_ia {_ELEGIBLE})",
+    "ALTER TABLE linea ADD COLUMN precio_por_origen TEXT NOT NULL DEFAULT '' "
+    "CHECK (precio_por_origen IN ('', 'vos', 'producto', 'aprendido', 'ia', 'rubro'))",
+    *rubros.sql_precio_por(),
+)
+
+ESQUEMAS = (ESQUEMA_V1, ESQUEMA_V2, ESQUEMA_V3, ESQUEMA_V4)
+
+# La 0.2.1 original dejó bases «de esquema 3» sin estas columnas de colores (la 0.2.2 sí las trae).
+# Al actualizar se completan solo las que falten, para que las dos formas lleguen igual al esquema 4.
+_COLORES_V3 = (
+    ("clave", "TEXT NOT NULL DEFAULT ''"),
+    ("color_defecto", f"TEXT NOT NULL DEFAULT '' CHECK (color_defecto = '' OR color_defecto GLOB '{_HEX6}')"),
+    ("color_texto", f"TEXT NOT NULL DEFAULT '' CHECK (color_texto = '' OR color_texto GLOB '{_HEX6}')"),
+    ("tono_a", f"TEXT NOT NULL DEFAULT '' CHECK (tono_a = '' OR tono_a GLOB '{_HEX6}')"),
+    ("tono_b", f"TEXT NOT NULL DEFAULT '' CHECK (tono_b = '' OR tono_b GLOB '{_HEX6}')"),
+    ("texto_lista", f"TEXT NOT NULL DEFAULT '' CHECK (texto_lista = '' OR texto_lista GLOB '{_HEX6}')"),
+)
+
+
+def _completar_colores_v3(con) -> None:
+    tiene = {c[1] for c in con.execute('PRAGMA table_info("rubro")')}
+    for columna, definicion in _COLORES_V3:
+        if columna not in tiene:
+            con.execute(f"ALTER TABLE rubro ADD COLUMN {columna} {definicion}")
+    for letra, clave in rubros.CLAVES.items():
+        con.execute("UPDATE rubro SET clave = ? WHERE letra = ? AND clave = ''", (clave, letra))
 
 
 class ErrorDatos(Exception):
@@ -272,11 +318,16 @@ def por_medida(centavos: int, unidades: int, contenido: int | None, unidad: str 
     return _dividir(centavos * 1000, unidades * contenido), nombre
 
 
-def resumen_unitario(centavos: int, unidades: int, contenido, unidad) -> str:
+PRECIO_POR = ("unidad", "medida")
+
+
+def resumen_unitario(centavos: int, unidades: int, contenido, unidad, precio_por: str) -> str:
+    """«cada una $X» si es un bulto, y el precio del kilo o del litro solo si el producto se
+    compara por medida (un botellón de 1,25 L se compara por botella, no por litro)."""
     partes = []
     if unidades > 1:
         partes.append(f"cada una {pesos(por_unidad(centavos, unidades))}")
-    medida = por_medida(centavos, unidades, contenido, unidad)
+    medida = por_medida(centavos, unidades, contenido, unidad) if precio_por == "medida" else None
     if medida:
         partes.append(f"el {'kilo' if medida[1] == 'kg' else 'litro'} {pesos(medida[0])}")
     return " · ".join(partes)
@@ -379,6 +430,8 @@ class Base:
                 origen.backup(destino)
         with self._con() as con:
             con.execute("BEGIN")
+            if version == 3:
+                _completar_colores_v3(con)
             for esquema in ESQUEMAS[version:VERSION_ESQUEMA]:
                 for sentencia in esquema:
                     con.execute(sentencia)
@@ -438,6 +491,16 @@ class Base:
         """Los rubros, en el orden de las teclas de VERITAS."""
         return self._filas("SELECT * FROM rubro ORDER BY orden, letra")
 
+    def cambiar_precio_por_del_rubro(self, letra: str, precio_por: str) -> None:
+        """Lo habitual de ese rubro: «unidad» o «medida». Sirve cuando un producto no tiene otra pista."""
+        if precio_por not in PRECIO_POR:
+            raise ErrorDatos("Elegí «por unidad» o «por kilo o litro».")
+        with self._con() as con:
+            if not con.execute("SELECT 1 FROM rubro WHERE letra = ?", (letra,)).fetchone():
+                raise ErrorDatos("Ese rubro no existe.")
+            con.execute("UPDATE rubro SET precio_por = ?, modificado_en = ?, version = version + 1 "
+                        "WHERE letra = ?", (precio_por, _ahora(), letra))  # (la clave es «letra», no «id»)
+
     def letras(self) -> list[str]:
         return [r["letra"] for r in self.rubros()]
 
@@ -476,9 +539,12 @@ class Base:
             return self._insertar(con, "producto", {"nombre": nombre, "busqueda": buscado})
 
     def editar_producto(self, id_: str, **cambios) -> None:
-        permitidos = {"nombre", "marca", "categoria", "codigo_barras", "observaciones", "activo"}
+        permitidos = {"nombre", "marca", "categoria", "codigo_barras", "observaciones", "activo",
+                      "precio_por"}
         if not cambios or set(cambios) - permitidos:
             raise ValueError("campos no permitidos")
+        if cambios.get("precio_por", "") not in ("", *PRECIO_POR):
+            raise ErrorDatos("Elegí «por unidad» o «por kilo o litro».")
         cambios = {c: limpiar(v) if isinstance(v, str) else v for c, v in cambios.items()}
         with self._con() as con:
             if cambios.get("categoria", "") and not con.execute(
