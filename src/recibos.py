@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import date
 
+import aprender
 import datos as d
 from importar import MAXIMO_CENTAVOS
 
@@ -52,6 +53,7 @@ class Recibos:
 
     _LINEAS = """
         SELECT l.*, p.nombre AS producto, p.activo AS p_activo, p.categoria AS p_categoria,
+               p.precio_por AS p_precio_por,
                s.unidades AS s_unidades, s.contenido AS s_contenido, s.unidad AS s_unidad,
                x.anulado_en AS anulado
         FROM linea l
@@ -199,8 +201,10 @@ class Recibos:
                 base._insertar(con, "linea", {"importacion_id": id_, "orden": orden,
                                               **{c: r[c] for c in campos},
                                               "avisos": json.dumps(r["avisos"])}
-                               | {"rubro": r["rubro"] if r["rubro"] in letras else ""})
+                               | {"rubro": r["rubro"] if r["rubro"] in letras else "",
+                                  "precio_por_ia": r.get("precio_por", "")})
         self._vincular(id_, auto_lista=True)
+        self._decidir(id_)
         return id_
 
     def _abierta(self, id_: str) -> dict:
@@ -232,10 +236,44 @@ class Recibos:
                             (d._ahora(), id_))
         if "proveedor_id" in cambios:
             self._vincular(id_)
+            self._decidir(id_)
+
+    # ----- cómo se compara el precio (por unidad entera o por kilo/litro)
+
+    def _calcular_precio_por(self, linea: dict, muestras) -> tuple[str, str]:
+        if linea["p_precio_por"]:
+            return linea["p_precio_por"], "producto"
+        texto = f"{linea['descripcion']} {linea['producto'] or ''}"
+        return aprender.decidir(self.base, texto, linea["p_categoria"] or linea["rubro"],
+                                linea["precio_por_ia"], muestras)
+
+    def _decidir(self, importacion_id: str | None = None, linea_id: str | None = None,
+                 forzar: bool = False) -> None:
+        """Le pone a cada renglón la forma de comparar su precio que le toca. Lo que la persona eligió
+        para ese renglón no se pisa, salvo que se pida (forzar)."""
+        lineas = [self.linea(linea_id)] if linea_id else self.lineas(importacion_id)
+        muestras = aprender.ejemplos(self.base)
+        for l in lineas:
+            if l["estado"] == "guardada" or (l["precio_por_origen"] == "vos" and not forzar):
+                continue
+            valor, origen = self._calcular_precio_por(l, muestras)
+            if (valor, origen) != (l["precio_por"], l["precio_por_origen"]):
+                with self.base._con() as con:
+                    self.base._cambiar(con, "linea", l["id"],
+                                       {"precio_por": valor, "precio_por_origen": origen})
+
+    def recalcular_precio_por(self, linea_id: str) -> None:
+        """Después de cambiar el producto, vuelve a mirar qué le toca a este renglón."""
+        self._decidir(linea_id=linea_id, forzar=True)
+
+    def explicar_precio_por(self, linea: dict) -> str:
+        texto = f"{linea['descripcion']} {linea['producto'] or ''}"
+        return aprender.explicar(self.base, linea["precio_por_origen"], texto,
+                                 linea["p_categoria"] or linea["rubro"])
 
     def cambiar_linea(self, id_: str, **cambios) -> None:
         if not cambios or set(cambios) - {"producto_id", "presentacion_id", "centavos", "estado",
-                                          "rubro"}:
+                                          "rubro", "precio_por"}:
             raise ValueError("campos no permitidos")
         linea = self.linea(id_)
         self._abierta(linea["importacion_id"])
@@ -243,7 +281,12 @@ class Recibos:
             raise d.ErrorDatos("Ese renglón ya se guardó. Se anula desde la ficha del producto.")
         if cambios.get("rubro") and cambios["rubro"] not in self.base.letras():
             raise d.ErrorDatos("Ese rubro no existe.")
-        solo_rubro = set(cambios) == {"rubro"}  # el rubro no cambia precios: no pide otro visto bueno
+        if "precio_por" in cambios:
+            if cambios["precio_por"] not in d.PRECIO_POR:
+                raise d.ErrorDatos("Elegí «por unidad» o «por kilo o litro».")
+            cambios["precio_por_origen"] = "vos"
+        # el rubro y cómo se compara no cambian precios: no piden otro visto bueno
+        solo_rubro = set(cambios) <= {"rubro", "precio_por", "precio_por_origen"}
         if "producto_id" in cambios or "presentacion_id" in cambios:
             cambios["asignado"] = "persona"
         # cualquier cambio de producto o precio obliga a volver a dar el visto bueno
@@ -259,6 +302,10 @@ class Recibos:
             raise ValueError("estado inválido")
         with self.base._con() as con:
             self.base._cambiar(con, "linea", id_, {**cambios, "tocada": 1})
+        if "producto_id" in cambios and "precio_por" not in cambios:
+            self._decidir(linea_id=id_, forzar=True)  # otro producto: su forma de comparar manda
+        elif {"presentacion_id", "rubro"} & set(cambios):
+            self._decidir(linea_id=id_)
 
     def confirmar(self, id_: str) -> int:
         """Pasa a precios los renglones listos. O se guardan todos o ninguno."""
@@ -292,6 +339,13 @@ class Recibos:
                         "UPDATE producto SET categoria = ?, modificado_en = ?, version = version + 1 "
                         "WHERE id = ? AND categoria = '' AND EXISTS (SELECT 1 FROM rubro WHERE letra = ?)",
                         (l["rubro"], d._ahora(), l["producto_id"], l["rubro"]))
+                if l["precio_por_origen"] in ("vos", "ia") and l["precio_por"]:
+                    # lo que elegiste vos se guarda siempre; lo que propuso la IA, solo si el
+                    # producto no tenía nada. Lo que deduce la app o el rubro no se guarda como elección.
+                    nunca_pisar = "" if l["precio_por_origen"] == "vos" else " AND precio_por = ''"
+                    con.execute(
+                        "UPDATE producto SET precio_por = ?, modificado_en = ?, version = version + 1 "
+                        "WHERE id = ?" + nunca_pisar, (l["precio_por"], d._ahora(), l["producto_id"]))
                 if len(destinos[_clave(l)]) > 1:
                     self._olvidar(con, imp["proveedor_id"], l)
                 elif l["descripcion"] != "(sin descripción)":
