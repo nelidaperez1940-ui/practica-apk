@@ -48,6 +48,7 @@ Respondé SOLO con el JSON, dentro de un bloque de código, con esta forma:
       "precio_unitario": número o null,
       "descuento": número o null,
       "rubro": "una letra, o null",
+      "se_compara_por": "unidad | medida, o null",
       "total": número o null,
       "duda": "qué no pudiste leer bien, o null"
     }
@@ -66,7 +67,8 @@ Reglas:
 8. No cambies ningún número para que las cuentas cierren. Si no cierran, decilo en "dudas".
 9. "rubro" es UNA letra de esta lista. Si no encaja con claridad o dudás entre dos, poné null:
 @@RUBROS@@
-10. Los rubros son una ayuda para ordenar: no cambian ningún precio ni cantidad."""
+10. Los rubros son una ayuda para ordenar: no cambian ningún precio ni cantidad.
+11. "se_compara_por" dice cómo tiene sentido mirar el precio de ese producto. "unidad": se vende entero, y vale lo que vale cada uno (una botella aunque sea de 1,25 L, un paquete, una lata, una caja, un frasco). "medida": se vende suelto o al corte y el precio que importa es el del kilo o el litro (fiambres y quesos al corte, frutas y verduras, dulce suelto, membrillo, batata). Si dudás, null. No cambia ningún precio ni cantidad."""
 _PEDIDO_BASE = PEDIDO
 
 
@@ -85,6 +87,23 @@ _UNIDADES = {
 }
 _COMPRA = {"factura", "recibo", "ticket", "remito", "boleta", "compra"}
 _OFERTA = {"presupuesto", "lista", "lista de precios", "oferta", "cotizacion"}
+
+
+_POR_UNIDAD = {"unidad", "unidades", "por unidad", "entero", "por unidad entera"}
+_POR_MEDIDA = {"medida", "peso", "volumen", "kilo", "litro", "kg", "por kilo", "por litro",
+               "peso o volumen", "peso_o_volumen", "por kilo o litro", "kilo o litro"}
+
+
+def _precio_por(valor) -> str:
+    """Lo que dijo la IA de cómo se compara el precio, o '' si no dijo nada claro."""
+    if not isinstance(valor, str):
+        return ""
+    clave = d.normalizar(valor).replace("_", " ")
+    if clave in _POR_UNIDAD:
+        return "unidad"
+    if clave in {x.replace("_", " ") for x in _POR_MEDIDA}:
+        return "medida"
+    return ""
 
 
 def extraer(texto: str) -> dict:
@@ -267,6 +286,7 @@ def _renglon(r: dict) -> dict:
         "cantidad": "" if cantidad is None else format(cantidad.normalize(), "f"),
         "centavos": precio, "alternativo": alternativo, "avisos": avisos,
         "rubro": rubros.letra_de(r.get("rubro")),
+        "precio_por": _precio_por(r.get("se_compara_por")),
         "_total": total or (int(unitario * cantidad) if unitario and cantidad else None),
     }
 
