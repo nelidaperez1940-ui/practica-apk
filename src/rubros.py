@@ -61,6 +61,9 @@ PREDETERMINADOS = (
 
 
 FECHA_INICIAL = "2026-12-09T00:00:00.000000+00:00"
+# cómo llama VERITAS a cada rubro (la "clave" de su JSON)
+CLAVES = {"F": "fiambres", "B": "bebidas", "P": "panificados", "V": "verduras", "H": "higiene",
+          "T": "tabaco", "A": "almacen", "M": "medicamentos", "L": "limpieza", "G": "golosinas"}
 COLUMNAS = ("letra", "nombre", "color", "incluye", "no_va", "criterio", "para_ia")
 
 RUBROS = {  # los que trae la app; los que valen son los de la base
@@ -77,11 +80,23 @@ def _sql(texto: str) -> str:
 def sql_inicial() -> tuple[str, ...]:
     """Las sentencias que cargan los rubros la primera vez."""
     return tuple(
-        "INSERT INTO rubro (letra, nombre, color, incluye, no_va, criterio, para_ia, orden, "
+        "INSERT INTO rubro (letra, nombre, color, incluye, no_va, criterio, para_ia, clave, orden, "
         "creado_en, modificado_en, version) VALUES ("
-        + ", ".join(_sql(x) for x in datos) + f", {orden}, {_sql(FECHA_INICIAL)}, "
-        f"{_sql(FECHA_INICIAL)}, 1)"
+        + ", ".join(_sql(x) for x in datos) + f", {_sql(CLAVES.get(datos[0], ''))}, {orden}, "
+        f"{_sql(FECHA_INICIAL)}, {_sql(FECHA_INICIAL)}, 1)"
         for orden, datos in enumerate(PREDETERMINADOS))
+
+
+# Cómo se compara el precio cuando no hay otra pista: lo que se vende al corte o por peso (fiambres,
+# verduras y frutas) se mira por kilo; todo lo demás, por unidad entera. Es solo un punto de partida:
+# cada producto puede ser distinto, y la app aprende de lo que se elige.
+PRECIO_POR_DEFECTO = {"F": "medida", "V": "medida"}
+
+
+def sql_precio_por() -> tuple[str, ...]:
+    """Pone «por kilo o litro» a los rubros que lo traen de fábrica (el resto queda por unidad)."""
+    return tuple(f"UPDATE rubro SET precio_por = 'medida' WHERE letra = {_sql(letra)}"
+                 for letra, valor in PRECIO_POR_DEFECTO.items() if valor == "medida")
 
 
 # ---------------------------------------------------------------- colores
@@ -90,6 +105,7 @@ NEGRO, BLANCO, GRIS = "#000000", "#FFFFFF", "#9E9E9E"
 _COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 # cuánto se aclara (o se oscurece) el color en cada una de las dos tonalidades de las listas
 MEZCLA_A, MEZCLA_B = 0.15, 0.32
+MINIMO = 4.5  # contraste mínimo entre la letra y su fondo
 
 
 def color_valido(valor) -> bool:
@@ -119,21 +135,47 @@ def mezclar(color: str, otro: str, parte: float) -> str:
                          for x, y in zip(_rgb(color), _rgb(otro)))
 
 
-def estilo(color) -> dict:
-    """Todo lo que hace falta para pintar con un color: el color mismo (para el botón),
-    dos tonalidades parecidas para alternar renglones, y la letra que contrasta.
+def _mejor_letra(*fondos) -> str:
+    """Negro o blanco: el que peor se lea, que se lea lo mejor posible, sobre todos esos fondos."""
+    return max((NEGRO, BLANCO), key=lambda t: min(contraste(f, t) for f in fondos))
 
-    La letra es negra o blanca, la que más contraste da con el color: el peor caso posible
-    (un gris medio) igual da 4,5 o más. Las dos tonalidades se corren hacia el lado que
-    aumenta ese contraste, así que nunca bajan de lo que da el color mismo.
+
+def evaluar(color, texto="", tono_a="", tono_b="", texto_lista="") -> tuple[dict, list[str]]:
+    """Todo lo que hace falta para pintar con un rubro, y los avisos si algún color que se
+    pidió no se podía usar. Devuelve (estilo, avisos); el estilo tiene:
+      base, texto: el color del rubro (botones, insignias) y la letra que se lee sobre él
+      a, b, texto_fila: dos tonalidades parecidas para alternar renglones, y su letra.
+
+    Si vienen colores explícitos (por ejemplo los de VERITAS) se usan, siempre que la letra se
+    lea bien (contraste de 4,5 o más). Si no, se calculan: la letra es negra o blanca, la que más
+    contraste da (el peor caso, un gris medio, igual da 4,5), y las dos tonalidades se corren hacia
+    el lado que aumenta ese contraste, así que nunca bajan de lo que da el color mismo.
     """
+    avisos = []
     if not color_valido(color):
         color = GRIS
-    color = color.upper()
-    texto = max((NEGRO, BLANCO), key=lambda t: contraste(color, t))
-    hacia = BLANCO if texto == NEGRO else NEGRO
-    return {"base": color, "texto": texto,
-            "a": mezclar(color, hacia, MEZCLA_A), "b": mezclar(color, hacia, MEZCLA_B)}
+    base = color.upper()
+    letra = _mejor_letra(base)
+    if color_valido(texto):
+        if contraste(base, texto) >= MINIMO:
+            letra = texto.upper()
+        else:
+            avisos.append(f"la letra {texto} no se lee bien sobre {color}")
+    hacia = BLANCO if _mejor_letra(base) == NEGRO else NEGRO
+    a, b = mezclar(base, hacia, MEZCLA_A), mezclar(base, hacia, MEZCLA_B)
+    letra_fila = _mejor_letra(base)
+    if color_valido(tono_a) and color_valido(tono_b):
+        a2, b2 = tono_a.upper(), tono_b.upper()
+        propuesta = texto_lista.upper() if color_valido(texto_lista) else _mejor_letra(a2, b2)
+        if min(contraste(a2, propuesta), contraste(b2, propuesta)) >= MINIMO:
+            a, b, letra_fila = a2, b2, propuesta
+        else:
+            avisos.append(f"los tonos {tono_a} y {tono_b} no se leen bien con la letra {propuesta}")
+    return {"base": base, "texto": letra, "a": a, "b": b, "texto_fila": letra_fila}, avisos
+
+
+def estilo(color, texto="", tono_a="", tono_b="", texto_lista="") -> dict:
+    return evaluar(color, texto, tono_a, tono_b, texto_lista)[0]
 
 
 # ---------------------------------------------------------------- textos
